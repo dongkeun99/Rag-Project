@@ -10,8 +10,12 @@
   - `ingested_file`: 파일별 해시·청크 수 기록. `IngestedFileRepository`가 기동 시 생성
 - **LLM**
   - 로컬: Ollama. 임베딩 `bge-m3` (1024차원), 답변 `exaone3.5:2.4b` (연구/비상업 라이선스)
-  - 배포(`prod`): Cloudflare Workers AI. 임베딩 `@cf/baai/bge-m3` (로컬과 같은 모델이라 적재된 벡터를 그대로 쓴다), 답변 `@cf/meta/llama-3.3-70b-instruct-fp8-fast` (2026-10-25 라운드로 확정 — 11번 할루시네이션이 0/3 → 3/3, 대신 3·7·8번이 깨졌다. `dev_docs/8차_개선.md` §6)
+  - 배포(`prod`): **임베딩과 답변의 제공처가 다르다.** 임베딩은 Cloudflare Workers AI `@cf/baai/bge-m3` (로컬과 같은 모델이라 적재된 벡터를 그대로 쓴다. 적재된 819청크가 1024차원에 묶여 **제공처를 바꿀 수 없다**), 답변은 **Gemini `gemini-3.5-flash-lite`** (OpenAI 호환 엔드포인트, 무료 티어)
+    - **2026-11-29에 Gemini로 갈아탔다.** 11-28 라운드에서 12문항 중 10문항으로 직전 모델 `@cf/meta/llama-3.3-70b-instruct-fp8-fast`(8문항)를 넘겼다 — llama가 깨뜨렸던 3·8번이 돌아오고 11번 할루시네이션을 지켰다. 근거는 `dev_docs/10차_개선.md`, 직전 라운드 비교는 `dev_docs/8차_개선.md` §6.
+    - **Render 대시보드의 `CHAT_BASE_URL`·`CHAT_API_KEY`·`CHAT_MODEL` 세 환경변수가 이 전환의 전부다.** 코드는 그대로고, 세 변수를 지우면 기본값인 Cloudflare `llama-3.3-70b`로 되돌아간다. `render.yaml`에는 세 키가 `sync: false`로만 선언돼 있다(값은 대시보드).
   - **배포 스트리밍은 Spring AI를 타지 않는다.** Cloudflare가 숫자 한 조각의 `content`를 JSON 숫자로 보내 공식 OpenAI SDK가 죽기 때문에 `CloudflareChatStreamer`가 직접 읽는다. 임베딩도 같은 이유(응답에 `usage`가 없음)로 `CloudflareEmbeddingModel`이 직접 호출한다. 비스트리밍(`/api/ask`)과 로컬은 Spring AI 그대로다.
+    - **이 스트리머는 제공처가 Gemini로 바뀐 뒤에도 그대로 읽는다**(`rag.chat.*`을 읽으므로 자동으로 따라간다). 2026-11-29 배포 실측: `sources` → `delta` 1개 → `done`. **다만 Gemini는 답변을 한 조각에 다 보내서 글자가 흘러나오는 체감은 사실상 없다**(전체가 1~2초라 문제는 아니다).
+    - **클래스 이름이 제공처와 어긋나 있다.** Cloudflare 전용이던 때 붙인 이름이고 지금은 `rag.chat.*`을 읽는 범용 스트리머다. **Gemini를 Spring AI 스트리밍으로 되돌릴 수 있는지 확인하는 것이 미완 과제**이고(손으로 붙인 어댑터는 Spring AI로 안 될 때만 쓰는 것이 §3 규칙), 되돌리지 않기로 하면 이름을 고친다.
 - **호스팅**: Render 무료 플랜(0.1 CPU / 512MB, Singapore). `Dockerfile`로 빌드하고 구성은 `render.yaml`(Blueprint)에 있다. 15분 무트래픽이면 정지하고 재기동에 1분쯤 걸린다. **Supabase 무료는 7일 저활동이면 일시정지되므로** cron-job.org가 `/api/ingested`를 09~23시 10분 간격으로 때려 둘 다 깨워 둔다.
 - **빌드 도구**: Gradle Wrapper (`gradlew`)
 - **문서**
@@ -115,6 +119,10 @@ Conventional Commits 형식에 한국어 메시지를 쓴다.
   - 무료 티어의 **구체적 한도**(일일 호출 수, 토큰 수 등)를 공식 문서에서 확인하고, 그 한도가 이 프로젝트의 실사용량을 감당하는지 숫자로 따진 뒤 고른다. 무료 티어에서 빠지는 기능이 프로젝트에 필요한지도 함께 본다.
   - 무료로 되는지는 추정하지 말고 실제로 호출해 확인한다. 무료 플랜의 제약(요청 로깅·학습 이용 등)은 숨기지 않고 함께 알린다.
   - 유료가 불가피하다고 판단되면 진행하지 말고 멈춘다. 유료라는 사실과 금액을 명시해 사용자에게 먼저 묻는다.
-  - 현재 구성은 전부 무료다 — 호스팅은 Render 무료 플랜, DB는 Supabase 무료 티어, 답변과 임베딩은 모두 Cloudflare Workers AI(하루 10,000 뉴런을 둘이 같이 쓴다), keep-alive는 cron-job.org다. OpenRouter도 검토했으나 무료 모델이 하루 50건이고 공용 풀 혼잡(429)이 잦아 쓰지 않는다.
+  - 현재 구성은 전부 무료다 — 호스팅은 Render 무료 플랜(월 750 인스턴스 시간/워크스페이스), DB는 Supabase 무료 티어, **답변은 Gemini 무료 티어(`gemini-3.5-flash-lite`: 15 RPM / 250,000 TPM / 500 RPD)**, **임베딩은 Cloudflare Workers AI(하루 10,000 뉴런)**, keep-alive는 cron-job.org다. OpenRouter도 검토했으나 무료 모델이 하루 50건이고 공용 풀 혼잡(429)이 잦아 쓰지 않는다.
+    - **Gemini 무료 티어는 요청을 Google 제품 개선에 쓴다.** 공개된 표준프레임워크 문서라 문제는 없지만 알고 쓴다. 한도는 키가 아니라 **프로젝트 단위**이고, 결제 계정이 붙은 프로젝트로 키를 만들면 즉시 유료 등급이 되므로 **결제 없는 프로젝트의 키만 쓴다**.
+    - keep-alive 크론은 `/api/ingested`(DB 조회)를 때리므로 **Gemini RPD도 뉴런도 쓰지 않는다.** 하루 500건은 전부 사람 질문용이다.
   - 탈락시킨 호스팅과 이유는 `dev_docs/8차_개선.md` §3에 있다 — Koyeb(신규 무료 종료)·Fly.io(무료 폐지)·Hugging Face Docker Spaces(유료 필요)·Azure F1(하루 CPU 60분), Cloud Run과 Azure Container Apps는 한도는 넉넉하나 카드가 필요하다.
-  - **측정 한 라운드가 약 3,200뉴런**이다(11문제 × 3회, 9번은 0조각이라 LLM을 안 탄다). 하루 세 라운드까지 된다.
+  - **측정 한 라운드는 답변 33콜**이다(11문제 × 3회. 12문항 중 9번은 0조각이라 LLM을 안 탄다).
+    - **지금은 답변이 Gemini라 뉴런을 쓰지 않는다.** 33콜은 **RPD 500의 6.6%**이고, `-Pdelay=3`이면 분당 12건으로 **RPM 15의 80%**다. 걸리는 것은 RPM 하나뿐이다. 뉴런은 질문 임베딩(검색 12 + 답변 33)에만 쓴다.
+    - **`CHAT_*`을 지워 Cloudflare로 되돌린 상태라면 한 라운드가 약 3,200뉴런**이고(llama-3.3-70b 기준 질문당 약 97뉴런) 하루 세 라운드까지다.

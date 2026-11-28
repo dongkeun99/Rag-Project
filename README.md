@@ -4,7 +4,7 @@ RAG(Retrieval-Augmented Generation) 시스템을 처음부터 끝까지 직접 �
 
 **▶ 배포된 데모: <https://rag-zxay.onrender.com>**
 
-개발은 **전부 로컬에서 돌아가는 파이프라인**(Ollama + Docker PostgreSQL)으로 했고, 배포는 같은 코드를 프로필만 바꿔 올렸습니다. 배포 구성도 **전부 무료 티어**입니다 — DB는 Supabase, 임베딩과 답변은 Cloudflare Workers AI, 호스팅은 Render입니다.
+개발은 **전부 로컬에서 돌아가는 파이프라인**(Ollama + Docker PostgreSQL)으로 했고, 배포는 같은 코드를 프로필만 바꿔 올렸습니다. 배포 구성도 **전부 무료 티어**입니다 — DB는 Supabase, 임베딩은 Cloudflare Workers AI, 답변은 Gemini, 호스팅은 Render입니다.
 
 > 무료 플랜이라 15분간 요청이 없으면 서버가 잠듭니다. 첫 질문은 깨어나는 데 1분쯤 걸릴 수 있습니다.
 
@@ -33,7 +33,7 @@ RAG(Retrieval-Augmented Generation) 시스템을 처음부터 끝까지 직접 �
 - **출처 표시** — 답변과 함께 근거가 된 파일명, 유사도 점수, 발췌를 보여 줍니다.
 - **질의 화면** — 브라우저에서 질문하고 근거를 하나씩 넘겨 볼 수 있습니다.
 - **스트리밍 답변** — 답변이 다 만들어질 때까지 기다리지 않고 생성되는 대로 글자가 나옵니다.
-- **프로필로 갈아타는 배포** — 로컬은 Ollama와 Docker PostgreSQL, 배포는 Cloudflare Workers AI와 Supabase를 씁니다. 코드는 같고 설정만 다릅니다.
+- **프로필로 갈아타는 배포** — 로컬은 Ollama와 Docker PostgreSQL, 배포는 Supabase에 임베딩은 Cloudflare Workers AI, 답변은 Gemini를 씁니다. 코드는 같고 설정만 다르며, **답변 제공처는 환경변수 세 개로 갈아끼웁니다.**
 
 ---
 
@@ -86,7 +86,7 @@ flowchart TB
 
 위 그림은 로컬 프로필입니다. 임베딩과 답변 생성은 Ollama가, 벡터 저장과 검색은 Docker로 띄운 PostgreSQL(pgvector)이 맡습니다.
 
-**배포(`prod` 프로필)도 흐름은 같고 맡는 쪽만 바뀝니다** — 임베딩은 Cloudflare의 같은 `bge-m3`, 답변은 `llama-3.3-70b`, 저장소는 Supabase PostgreSQL입니다. 임베딩 모델이 같아서 적재해 둔 벡터를 그대로 씁니다.
+**배포(`prod` 프로필)도 흐름은 같고 맡는 쪽만 바뀝니다** — 임베딩은 Cloudflare의 같은 `bge-m3`, 답변은 `gemini-3.5-flash-lite`, 저장소는 Supabase PostgreSQL입니다. 임베딩 모델이 같아서 적재해 둔 벡터를 그대로 씁니다. **임베딩과 답변의 제공처가 다른 것은 의도한 것입니다** — 적재된 벡터가 `bge-m3` 1024차원에 묶여 임베딩은 바꿀 수 없고, 답변만 측정으로 골라 갈아끼웁니다.
 
 ---
 
@@ -111,8 +111,8 @@ flowchart TB
 | ----------- | ------------------------------------------ | --------------------------- |
 | 호스팅      | Render (무료)                              | Dockerfile 빌드, 0.1 CPU / 512MB |
 | 벡터 DB     | Supabase PostgreSQL + pgvector             | 서울 리전, 세션 풀러로 접속 |
-| 임베딩 모델 | `@cf/baai/bge-m3` (Cloudflare Workers AI)  | **로컬과 같은 모델** — 적재된 벡터를 그대로 사용 |
-| 답변 모델   | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | 하루 10,000 뉴런 무료       |
+| 임베딩 모델 | `@cf/baai/bge-m3` (Cloudflare Workers AI)  | **로컬과 같은 모델** — 적재된 벡터를 그대로 사용. 하루 10,000 뉴런 무료 |
+| 답변 모델   | `gemini-3.5-flash-lite`                    | 무료 티어 15 RPM / 500 RPD. 환경변수 세 개로 교체 |
 | keep-alive  | cron-job.org (무료)                        | Render 정지 · Supabase 일시정지 방지 |
 
 ### 왜 이 기술인가
@@ -144,7 +144,7 @@ rag
 │       └── IngestedFileRepository.java  # 적재 기록 (ingested_file 테이블)
 ├── src/main/resources
 │   ├── application.yml                  # 모델 · DB · 검색 설정 (로컬)
-│   ├── application-prod.yml             # 배포 설정 (Supabase · Cloudflare)
+│   ├── application-prod.yml             # 배포 설정 (Supabase · Cloudflare 임베딩 · 답변 제공처)
 │   ├── docs                             # 적재 대상 문서 (jar에 포함)
 │   └── static/index.html                # 질의 화면
 ├── src/test/java/com/example/rag/eval   # 평가 측정 하네스 (./gradlew evalReport)
@@ -233,14 +233,17 @@ Docker도 Ollama도 필요 없습니다. 외부 DB와 LLM을 쓰기 때문입니
 
 1. 프로젝트 루트에 `.env`를 만들고 `.env.example`의 다섯 값을 채웁니다 — `DB_URL`,
    `DB_USERNAME`(`postgres.<project-ref>` 형식), `DB_PASSWORD`, `CF_ACCOUNT_ID`, `CF_API_TOKEN`
-2. `SPRING_PROFILES_ACTIVE=prod`로 실행합니다. 비밀값은 `application-prod.yml`의
+2. 답변 제공처를 Gemini 등으로 바꾸려면 `CHAT_BASE_URL`·`CHAT_API_KEY`·`CHAT_MODEL`을
+   **셋 다 함께** 채웁니다. 비워 두면 임베딩과 같은 Cloudflare Workers AI를 씁니다.
+3. `SPRING_PROFILES_ACTIVE=prod`로 실행합니다. 비밀값은 `application-prod.yml`의
    `spring.config.import`가 `.env`에서 읽습니다.
 
-기동 로그에서 세 줄을 확인합니다. **활성 프로필 줄만 보고 판단하면 안 됩니다** — jar가 낡으면
+기동 로그에서 네 줄을 확인합니다. **활성 프로필 줄만 보고 판단하면 안 됩니다** — jar가 낡으면
 프로필은 `prod`인데 문서 위치가 로컬 경로로 찍힙니다.
 
 ```
 The following 1 profile is active: "prod"
+답변 제공처: host=generativelanguage.googleapis.com, model=gemini-3.5-flash-lite, maxTokens=400
 Cloudflare 임베딩 사용: model=@cf/baai/bge-m3, dimensions=1024
 문서 위치: classpath:docs
 ```
@@ -263,6 +266,7 @@ Cloudflare 임베딩 사용: model=@cf/baai/bge-m3, dimensions=1024
 | [7차 개선](dev_docs/7차_개선.md) | 답변 지연을 prefill/decode로 분해해 측정, 적재 시 이미지 링크·외톨이 목록 번호 제거, `num-predict` 400 |
 | [8차 개선](dev_docs/8차_개선.md) | Render 무료 플랜 배포(Supabase · Cloudflare Workers AI), keep-alive 크론, 답변 모델 교체를 12문항으로 확정, 스트리밍이 숫자에서 끊기던 버그 수정 |
 | [9차 개선](dev_docs/9차_개선.md) | 답변 제공처 설정을 임베딩에서 분리(`rag.chat.*`), Gemini 무료 티어 실측 — `3.8-flash`는 용량 부족으로 탈락, `3.5-flash-lite`가 3·8번 회복 |
+| [10차 개선](dev_docs/10차_개선.md) | 무응답이던 배포를 진단해 복구(keep-alive 크론 재발 → Supabase 일시정지), `gemini-3.5-flash-lite`를 3회 라운드로 확정(12문항 중 10문항)하고 **배포 답변 모델을 교체** |
 
 각 문서에 구현 과정, 트러블슈팅, 실행 결과, 배운 점을 정리했습니다.
 
@@ -280,4 +284,4 @@ Cloudflare 임베딩 사용: model=@cf/baai/bge-m3, dimensions=1024
 
 ## 라이선스
 
-개인 학습 목적의 프로젝트입니다. 로컬 프로필의 답변 모델 EXAONE 3.5는 연구/비상업 목적 라이선스이므로, 상업적으로 쓰려면 답변 모델을 바꿔야 합니다. 배포 프로필은 Cloudflare Workers AI의 Llama 3.3을 씁니다.
+개인 학습 목적의 프로젝트입니다. 로컬 프로필의 답변 모델 EXAONE 3.5는 연구/비상업 목적 라이선스이므로, 상업적으로 쓰려면 답변 모델을 바꿔야 합니다. 배포 프로필은 Gemini(`gemini-3.5-flash-lite`) 무료 티어를 쓰며, 무료 티어는 요청을 Google 제품 개선에 사용합니다.
