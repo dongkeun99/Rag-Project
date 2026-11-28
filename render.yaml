@@ -44,3 +44,18 @@ services:
         sync: false
       - key: CF_API_TOKEN
         sync: false
+      # 답변 제공처. 이 셋이 없으면 위 CF_* 로 Cloudflare Workers AI를 쓴다(8차까지의 동작).
+      #
+      # **셋을 한 번에 저장한다.** 하나만 들어간 중간 상태는 전부 깨진다 — 키만 있으면
+      # Gemini 키가 Cloudflare로 가고, base-url만 있으면 Cloudflare 토큰이 Gemini로 간다.
+      # 둘 다 401이다. 그래서 base-url·model이 비밀이 아니어도 value: 로 적지 않고
+      # 셋 다 sync: false 로 둬서 대시보드 한 번의 저장으로 함께 들어가게 한다.
+      #
+      # 2026-11-28 라운드에서 gemini-3.5-flash-lite가 12문항 중 10문항으로
+      # llama-3.3-70b(8문항)를 넘겼다. 근거는 dev_docs/10차_개선.md.
+      - key: CHAT_BASE_URL
+        sync: false
+      - key: CHAT_API_KEY
+        sync: false
+      - key: CHAT_MODEL
+        sync: false
