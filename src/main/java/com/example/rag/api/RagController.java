@@ -46,6 +46,20 @@ public class RagController {
             - 문서 조각에 있는 내용으로 답하고, 없는 내용은 지어내지 마세요.""";
 
     /**
+     * 전제 교정 규칙. 질문의 전제가 문서와 다를 때 바로잡게 한다(평가 질문 10번).
+     *
+     * exaone3.5:2.4b에서는 시스템 프롬프트와 질문 바로 뒤 양쪽에서 듣지 않아 넣지 않았다.
+     * 작은 모델은 규칙이 늘면 뒤쪽 지시를 흘리기 때문이다. 규칙 수 부담이 작은 큰 모델에서는
+     * 다를 수 있어 스위치로 남긴다. 10번은 후보 모델 여덟이 전부 실패해 "모델로 푸는 문제가
+     * 아니다"로 닫아 둔 문항이고, 남은 레버가 프롬프트 하나다.
+     *
+     * 문구는 질문 모양에 맞추지 않고 일반형으로 둔다 — "개수"처럼 10번의 실패 형태에 맞추면
+     * 평가 세트에만 듣는 규칙이 된다.
+     */
+    private static final String PREMISE_RULE =
+            "- 질문의 전제가 문서와 다르면, 무엇이 맞는지 밝혀 바로잡은 뒤 답하세요.";
+
+    /**
      * 인용 규칙. llama-3.3-70b에서는 문장마다 번호를 달게 하면 조각 하나에 머물지 않고
      * 여러 조각을 끌어와 7·8번(절차형)이 0/3 → 2/3이 됐고 퇴행은 없었다.
      * exaone3.5:2.4b에서는 11번이 0/3 그대로라 이득이 없었다.
@@ -87,7 +101,8 @@ public class RagController {
                          Optional<CloudflareChatStreamer> cloudflareStreamer,
                          @Value("${rag.top-k:8}") int topK,
                          @Value("${rag.similarity-threshold:0.40}") double similarityThreshold,
-                         @Value("${rag.cite-sources:false}") boolean citeSources) {
+                         @Value("${rag.cite-sources:false}") boolean citeSources,
+                         @Value("${rag.correct-premise:false}") boolean correctPremise) {
         this.chatClient = chatClientBuilder.build();
         this.vectorStore = vectorStore;
         this.ingestService = ingestService;
@@ -95,11 +110,18 @@ public class RagController {
         this.cloudflareStreamer = cloudflareStreamer.filter(CloudflareChatStreamer::handles);
         this.topK = topK;
         this.similarityThreshold = similarityThreshold;
-        // 인용 규칙은 중간에 끼운다. 대체 응답("문서에서 찾을 수 없습니다")이 맨 뒤여야 한다.
-        this.systemPrompt = citeSources
-                ? PROMPT_HEAD + "\n" + CITATION_RULE + "\n" + PROMPT_TAIL
-                : PROMPT_HEAD + "\n" + PROMPT_TAIL;
-        log.info("답변 프롬프트: 인용 규칙 {}", citeSources ? "사용" : "미사용");
+        // 켠 규칙은 중간에 끼운다. 대체 응답("문서에서 찾을 수 없습니다")이 맨 뒤여야 한다.
+        // 전제 교정을 인용보다 앞에 두는 것은 긍정 지시를 앞에 모으는 원칙이다(CLAUDE.md §3).
+        StringBuilder prompt = new StringBuilder(PROMPT_HEAD);
+        if (correctPremise) {
+            prompt.append("\n").append(PREMISE_RULE);
+        }
+        if (citeSources) {
+            prompt.append("\n").append(CITATION_RULE);
+        }
+        this.systemPrompt = prompt.append("\n").append(PROMPT_TAIL).toString();
+        log.info("답변 프롬프트: 전제 교정 {}, 인용 규칙 {}",
+                correctPremise ? "사용" : "미사용", citeSources ? "사용" : "미사용");
         // 어느 경로로 흘리는지 기동 때 한 줄로 남긴다. 제공처를 갈아끼운 뒤 확인할 곳이다.
         log.info("스트리밍 경로: {}", this.cloudflareStreamer.isPresent() ? "직접 읽기" : "Spring AI");
     }
