@@ -138,7 +138,7 @@ rag
 │   │   └── RagController.java           # 검색 · 질의 · 적재 API
 │   ├── ai                               # 배포 프로필 전용 모델 어댑터
 │   │   ├── CloudflareEmbeddingModel.java  # 임베딩 (응답에 usage가 없어 직접 구현)
-│   │   └── CloudflareChatStreamer.java    # 스트리밍 (숫자 조각을 JSON 숫자로 보내서 직접 구현)
+│   │   └── CloudflareChatStreamer.java    # 스트리밍 (Cloudflare가 숫자 조각을 JSON 숫자로 보내서 직접 구현. 그 제공처일 때만 쓰인다)
 │   └── ingest
 │       ├── IngestService.java           # 폴더 스캔 → 청킹 → 임베딩 → 적재
 │       └── IngestedFileRepository.java  # 적재 기록 (ingested_file 테이블)
@@ -267,6 +267,7 @@ Cloudflare 임베딩 사용: model=@cf/baai/bge-m3, dimensions=1024
 | [8차 개선](dev_docs/8차_개선.md) | Render 무료 플랜 배포(Supabase · Cloudflare Workers AI), keep-alive 크론, 답변 모델 교체를 12문항으로 확정, 스트리밍이 숫자에서 끊기던 버그 수정 |
 | [9차 개선](dev_docs/9차_개선.md) | 답변 제공처 설정을 임베딩에서 분리(`rag.chat.*`), Gemini 무료 티어 실측 — `3.8-flash`는 용량 부족으로 탈락, `3.5-flash-lite`가 3·8번 회복 |
 | [10차 개선](dev_docs/10차_개선.md) | 무응답이던 배포를 진단해 복구(keep-alive 크론 재발 → Supabase 일시정지), `gemini-3.5-flash-lite`를 3회 라운드로 확정(12문항 중 10문항)하고 **배포 답변 모델을 교체** |
+| [11차 개선](dev_docs/11차_개선.md) | 배포 스트리밍을 Spring AI로 되돌리고(Gemini는 규격을 지킨다), 손으로 붙인 어댑터는 제공처 호스트로 갈라 Cloudflare 전용으로 좁힘 |
 
 각 문서에 구현 과정, 트러블슈팅, 실행 결과, 배운 점을 정리했습니다.
 

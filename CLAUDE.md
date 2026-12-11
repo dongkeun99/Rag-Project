@@ -13,14 +13,15 @@
   - 배포(`prod`): **임베딩과 답변의 제공처가 다르다.** 임베딩은 Cloudflare Workers AI `@cf/baai/bge-m3` (로컬과 같은 모델이라 적재된 벡터를 그대로 쓴다. 적재된 819청크가 1024차원에 묶여 **제공처를 바꿀 수 없다**), 답변은 **Gemini `gemini-3.5-flash-lite`** (OpenAI 호환 엔드포인트, 무료 티어)
     - **2026-11-29에 Gemini로 갈아탔다.** 11-28 라운드에서 12문항 중 10문항으로 직전 모델 `@cf/meta/llama-3.3-70b-instruct-fp8-fast`(8문항)를 넘겼다 — llama가 깨뜨렸던 3·8번이 돌아오고 11번 할루시네이션을 지켰다. 근거는 `dev_docs/10차_개선.md`, 직전 라운드 비교는 `dev_docs/8차_개선.md` §6.
     - **Render 대시보드의 `CHAT_BASE_URL`·`CHAT_API_KEY`·`CHAT_MODEL` 세 환경변수가 이 전환의 전부다.** 코드는 그대로고, 세 변수를 지우면 기본값인 Cloudflare `llama-3.3-70b`로 되돌아간다. `render.yaml`에는 세 키가 `sync: false`로만 선언돼 있다(값은 대시보드).
-  - **배포 스트리밍은 Spring AI를 타지 않는다.** Cloudflare가 숫자 한 조각의 `content`를 JSON 숫자로 보내 공식 OpenAI SDK가 죽기 때문에 `CloudflareChatStreamer`가 직접 읽는다. 임베딩도 같은 이유(응답에 `usage`가 없음)로 `CloudflareEmbeddingModel`이 직접 호출한다. 비스트리밍(`/api/ask`)과 로컬은 Spring AI 그대로다.
-    - **이 스트리머는 제공처가 Gemini로 바뀐 뒤에도 그대로 읽는다**(`rag.chat.*`을 읽으므로 자동으로 따라간다). 2026-11-29 배포 실측: `sources` → `delta` 1개 → `done`. **다만 Gemini는 답변을 한 조각에 다 보내서 글자가 흘러나오는 체감은 사실상 없다**(전체가 1~2초라 문제는 아니다).
-    - **클래스 이름이 제공처와 어긋나 있다.** Cloudflare 전용이던 때 붙인 이름이고 지금은 `rag.chat.*`을 읽는 범용 스트리머다. **Gemini를 Spring AI 스트리밍으로 되돌릴 수 있는지 확인하는 것이 미완 과제**이고(손으로 붙인 어댑터는 Spring AI로 안 될 때만 쓰는 것이 §3 규칙), 되돌리지 않기로 하면 이름을 고친다.
+  - **스트리밍 경로는 제공처로 갈린다**(2026-12-11, `dev_docs/11차_개선.md`). 제공처 호스트가 `api.cloudflare.com`이면 `CloudflareChatStreamer`가 직접 읽고, 그 밖이면 Spring AI가 맡는다. 판정은 그 클래스의 `handles()`가 기동 때 한 번 하고, **기동 로그의 `스트리밍 경로:` 한 줄로 확인한다.** 임베딩은 제공처와 무관하게 `CloudflareEmbeddingModel`이 직접 호출한다(응답에 `usage`가 없어 공식 SDK가 거부한다). 비스트리밍(`/api/ask`)은 어느 제공처든 Spring AI다.
+    - **지금 배포(Gemini)는 Spring AI 경로로 돈다.** 같은 질문("1부터 12까지 숫자만 나열")으로 양쪽 원시 SSE를 받아 비교한 결과다 — Cloudflare는 `"content":1`, `:4`, `:7`, `:10`처럼 **숫자로** 보내 공식 OpenAI SDK가 죽지만(2026-12-11 재확인, 10월과 같다), Gemini는 숫자만 든 조각도 `"content":"1\n2\n3…"` 문자열로 보낸다. 비표준 필드(`extra_content.google.thought_signature`)와 `stream_options.include_usage`도 문제가 없었다.
+    - **그래서 클래스를 지우지 않았고 이름도 그대로다.** `CHAT_*` 세 변수를 지우면 기본값인 Cloudflare로 돌아가고 거기서는 Spring AI 스트리밍이 그대로 깨지므로, 이 어댑터가 그 롤백 경로를 받친다. 이름은 진짜 Cloudflare 전용이 되면서 다시 맞아졌다. **새 제공처를 붙일 때는 먼저 Spring AI 스트리밍으로 재 보고, 깨질 때만 `RAW_READ_HOST`에 호스트를 더한다.**
+    - **Gemini는 답변을 2~3조각에 다 보내서 글자가 흘러나오는 체감은 거의 없다**(Cloudflare는 같은 질문에 14조각). 전체가 1~2초라 문제는 아니다.
 - **호스팅**: Render 무료 플랜(0.1 CPU / 512MB, Singapore). `Dockerfile`로 빌드하고 구성은 `render.yaml`(Blueprint)에 있다. 15분 무트래픽이면 정지하고 재기동에 1분쯤 걸린다. **Supabase 무료는 7일 저활동이면 일시정지되므로** cron-job.org가 `/api/ingested`를 09~23시 10분 간격으로 때려 둘 다 깨워 둔다.
 - **빌드 도구**: Gradle Wrapper (`gradlew`)
 - **문서**
   - `README.md`: 프로젝트 개요, 기술 스택, 실행 방법만 담는다
-  - `dev_docs/`: 단계별 개발 기록 (`1차_구현.md` ~ `8차_개선.md`). 평가 질문과 측정 방법은 `평가_질문.md`, 자동 측정 보고서는 `측정_원자료/`에 쌓인다
+  - `dev_docs/`: 단계별 개발 기록 (`1차_구현.md` ~ `11차_개선.md`). 평가 질문과 측정 방법은 `평가_질문.md`, 자동 측정 보고서는 `측정_원자료/`에 쌓인다
   - `project_status.md`: 현재 상태와 할 일. 로컬 전용 문서
 
 ## 2. 개발 및 검증 명령어
@@ -63,8 +64,8 @@
 | `rag.chunk-size`, `rag.min-chunk-size-chars` | 재시작 후 `/api/ingest?force=true` (해시가 같아 일반 적재는 전부 SKIPPED) |
 | `rag.similarity-threshold`, `rag.top-k` | 재시작만 (조회 시점에 적용) |
 | 답변 모델, LLM 옵션, 시스템 프롬프트 | 재시작만 |
-| 답변 제공처 (`CHAT_BASE_URL`·`CHAT_API_KEY`·`CHAT_MODEL`) | 재시작만. 셋을 같이 바꾸고 기동 로그의 `답변 제공처:` 줄로 확인한다 |
-| `rag.cite-sources` (답변에 `[1]` 인용 번호) | 재시작만. 지금은 양쪽 프로필 다 `false`다 — 사용자가 2차에서 빼 달라고 한 규칙이고, 켜면 숫자만 든 스트리밍 조각이 늘어난다 |
+| 답변 제공처 (`CHAT_BASE_URL`·`CHAT_API_KEY`·`CHAT_MODEL`) | 재시작만. 셋을 같이 바꾸고 기동 로그의 `답변 제공처:`·`스트리밍 경로:` 두 줄로 확인한다 (스트리밍 경로는 호스트로 갈린다) |
+| `rag.cite-sources` (답변에 `[1]` 인용 번호) | 재시작만. 지금은 양쪽 프로필 다 `false`다 — 사용자가 2차에서 빼 달라고 한 규칙이다. ("켜면 스트리밍이 끊긴다"는 이유는 Cloudflare 전용이고, Gemini에서는 인용 번호가 그대로 흐른다 — 11차) |
 | 문서 폴더 파일 추가·수정 | `/api/ingest` 또는 화면의 "새 문서 읽기" |
 | 임베딩 모델 | 벡터 차원이 바뀔 수 있어 전체 재적재 |
 
@@ -72,6 +73,7 @@
 
 - **패키지**: `api`는 컨트롤러와 요청·응답 타입, `ingest`는 문서 적재와 적재 기록, `ai`는 모델 제공처 어댑터(`CloudflareEmbeddingModel`·`CloudflareChatStreamer`, 둘 다 `@Profile("prod")`). 새 코드는 역할에 맞는 패키지에 둔다.
   - **제공처 어댑터를 손으로 붙이는 기준**: Spring AI로 안 되는 것이 확인됐을 때만이다. 두 번 다 "응답 규격이 OpenAI 표준과 미묘하게 달라 공식 SDK가 거부"가 이유였고, 각 클래스 주석에 그 증거(실제 응답 값)를 남겼다. 새로 붙일 때도 같은 증거를 남긴다.
+  - **어댑터는 필요한 제공처에만 걸리게 둔다.** 제공처가 바뀌면 붙인 이유도 다시 재고, 이유가 없는 제공처는 Spring AI로 보낸다(`CloudflareChatStreamer.handles()`가 그 예다). 폴백 기본값이 남아 있으면 클래스를 지우지 말고 범위만 좁힌다 — 근거는 `dev_docs/11차_개선.md`.
 - **의존성 주입**: 생성자 주입만 쓴다. 필드 `@Autowired`와 Lombok은 쓰지 않는다.
 - **설정값**: 튜닝할 수 있는 값은 코드에 고정하지 말고 `application.yml`의 `rag:` 블록으로 빼서 `@Value("${rag.xxx:기본값}")`으로 생성자에서 받는다.
   - `rag:` 블록은 `spring:`과 같은 최상위 높이에 둔다. `spring.ai.ollama.chat.options` 안의 `top-k`는 LLM 샘플링 값이지 검색 개수가 아니다.
