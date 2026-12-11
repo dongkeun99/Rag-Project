@@ -17,7 +17,7 @@
     - **지금 배포(Gemini)는 Spring AI 경로로 돈다.** 같은 질문("1부터 12까지 숫자만 나열")으로 양쪽 원시 SSE를 받아 비교한 결과다 — Cloudflare는 `"content":1`, `:4`, `:7`, `:10`처럼 **숫자로** 보내 공식 OpenAI SDK가 죽지만(2026-12-11 재확인, 10월과 같다), Gemini는 숫자만 든 조각도 `"content":"1\n2\n3…"` 문자열로 보낸다. 비표준 필드(`extra_content.google.thought_signature`)와 `stream_options.include_usage`도 문제가 없었다.
     - **그래서 클래스를 지우지 않았고 이름도 그대로다.** `CHAT_*` 세 변수를 지우면 기본값인 Cloudflare로 돌아가고 거기서는 Spring AI 스트리밍이 그대로 깨지므로, 이 어댑터가 그 롤백 경로를 받친다. 이름은 진짜 Cloudflare 전용이 되면서 다시 맞아졌다. **새 제공처를 붙일 때는 먼저 Spring AI 스트리밍으로 재 보고, 깨질 때만 `RAW_READ_HOST`에 호스트를 더한다.**
     - **Gemini는 답변을 2~3조각에 다 보내서 글자가 흘러나오는 체감은 거의 없다**(Cloudflare는 같은 질문에 14조각). 전체가 1~2초라 문제는 아니다.
-- **호스팅**: Render 무료 플랜(0.1 CPU / 512MB, Singapore). `Dockerfile`로 빌드하고 구성은 `render.yaml`(Blueprint)에 있다. 15분 무트래픽이면 정지하고 재기동에 1분쯤 걸린다. **Supabase 무료는 7일 저활동이면 일시정지되므로** cron-job.org가 `/api/ingested`를 09~23시 10분 간격으로 때려 둘 다 깨워 둔다.
+- **호스팅**: Render 무료 플랜(0.1 CPU / 512MB, Singapore). `Dockerfile`로 빌드하고 구성은 `render.yaml`(Blueprint)에 있다. 15분 무트래픽이면 정지하고 재기동에 1분쯤 걸린다. **Supabase 무료는 7일 저활동이면 일시정지되므로** keep-alive를 두 겹으로 둔다 — ① `.github/workflows/keep-alive.yml`이 하루 두 번(09:10·21:10 KST) **Supabase에 직접 질의**하고 이어서 Render를 깨운다(생존 담당), ② cron-job.org가 `/api/ingested`를 09~23시 10분 간격으로 때린다(체감 담당). **치명적인 쪽은 DB 하나다** — Supabase 공식 문서의 판정 기준이 "user database activity"이고, 앱이 자는 비용은 콜드 스타트 60초뿐이다. ②는 세 번 자동으로 꺼진 전례가 있어(기동 51초 > 타임아웃 30초) 거기에만 의존하지 않는다. 근거는 `dev_docs/11차_개선.md`.
 - **빌드 도구**: Gradle Wrapper (`gradlew`)
 - **문서**
   - `README.md`: 프로젝트 개요, 기술 스택, 실행 방법만 담는다
@@ -121,9 +121,10 @@ Conventional Commits 형식에 한국어 메시지를 쓴다.
   - 무료 티어의 **구체적 한도**(일일 호출 수, 토큰 수 등)를 공식 문서에서 확인하고, 그 한도가 이 프로젝트의 실사용량을 감당하는지 숫자로 따진 뒤 고른다. 무료 티어에서 빠지는 기능이 프로젝트에 필요한지도 함께 본다.
   - 무료로 되는지는 추정하지 말고 실제로 호출해 확인한다. 무료 플랜의 제약(요청 로깅·학습 이용 등)은 숨기지 않고 함께 알린다.
   - 유료가 불가피하다고 판단되면 진행하지 말고 멈춘다. 유료라는 사실과 금액을 명시해 사용자에게 먼저 묻는다.
-  - 현재 구성은 전부 무료다 — 호스팅은 Render 무료 플랜(월 750 인스턴스 시간/워크스페이스), DB는 Supabase 무료 티어, **답변은 Gemini 무료 티어(`gemini-3.5-flash-lite`: 15 RPM / 250,000 TPM / 500 RPD)**, **임베딩은 Cloudflare Workers AI(하루 10,000 뉴런)**, keep-alive는 cron-job.org다. OpenRouter도 검토했으나 무료 모델이 하루 50건이고 공용 풀 혼잡(429)이 잦아 쓰지 않는다.
+  - 현재 구성은 전부 무료다 — 호스팅은 Render 무료 플랜(월 750 인스턴스 시간/워크스페이스), DB는 Supabase 무료 티어, **답변은 Gemini 무료 티어(`gemini-3.5-flash-lite`: 15 RPM / 250,000 TPM / 500 RPD)**, **임베딩은 Cloudflare Workers AI(하루 10,000 뉴런)**, keep-alive는 GitHub Actions(public 레포라 무료)와 cron-job.org 두 겹이다. OpenRouter도 검토했으나 무료 모델이 하루 50건이고 공용 풀 혼잡(429)이 잦아 쓰지 않는다.
     - **Gemini 무료 티어는 요청을 Google 제품 개선에 쓴다.** 공개된 표준프레임워크 문서라 문제는 없지만 알고 쓴다. 한도는 키가 아니라 **프로젝트 단위**이고, 결제 계정이 붙은 프로젝트로 키를 만들면 즉시 유료 등급이 되므로 **결제 없는 프로젝트의 키만 쓴다**.
-    - keep-alive 크론은 `/api/ingested`(DB 조회)를 때리므로 **Gemini RPD도 뉴런도 쓰지 않는다.** 하루 500건은 전부 사람 질문용이다.
+    - keep-alive는 `/api/ingested`(DB 조회)와 Supabase 직접 질의만 하므로 **Gemini RPD도 뉴런도 쓰지 않는다.** 하루 500건은 전부 사람 질문용이다.
+    - GitHub Actions 워크플로의 시크릿 셋은 `SUPABASE_DB_HOST`·`SUPABASE_DB_USER`·`SUPABASE_DB_PASSWORD`다(값은 `.env`의 `DB_URL` 호스트·`DB_USERNAME`·`DB_PASSWORD`). **public 레포의 예정 워크플로는 60일간 레포 활동이 없으면 자동 비활성화**되므로(GitHub 공식 문서) 그때는 커밋 한 번으로 되살린다.
   - 탈락시킨 호스팅과 이유는 `dev_docs/8차_개선.md` §3에 있다 — Koyeb(신규 무료 종료)·Fly.io(무료 폐지)·Hugging Face Docker Spaces(유료 필요)·Azure F1(하루 CPU 60분), Cloud Run과 Azure Container Apps는 한도는 넉넉하나 카드가 필요하다.
   - **측정 한 라운드는 답변 33콜**이다(11문제 × 3회. 12문항 중 9번은 0조각이라 LLM을 안 탄다).
     - **지금은 답변이 Gemini라 뉴런을 쓰지 않는다.** 33콜은 **RPD 500의 6.6%**이고, `-Pdelay=3`이면 분당 12건으로 **RPM 15의 80%**다. 걸리는 것은 RPM 하나뿐이다. 뉴런은 질문 임베딩(검색 12 + 답변 33)에만 쓴다.
