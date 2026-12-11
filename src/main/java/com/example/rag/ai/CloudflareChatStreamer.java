@@ -38,10 +38,26 @@ import java.util.Map;
  * {@code rag.chat.*}, 나머지는 {@code spring.ai.openai.chat.options}다. 값을 여기에 따로
  * 두면 비스트리밍 경로와 어긋나서, 화면과 측정이 다른 설정으로 도는 사고가 난다.
  *
- * <b>설정 키는 제공처 중립이지만 이 파서는 Cloudflare 응답을 전제로 한다.</b>
- * {@code rag.chat.base-url}을 다른 제공처로 돌리면 이 클래스가 그 제공처의 스트림을 읽게
- * 되므로, 먼저 그 제공처가 Spring AI 스트리밍으로 되는지 확인한다. 되면 이 클래스를 거치지
- * 않는 것이 맞다 — 손으로 붙인 어댑터는 Spring AI로 안 되는 것이 확인됐을 때만 쓴다.
+ * <b>쓰이는 제공처는 {@link #RAW_READ_HOST} 하나다.</b> 제공처가 그 호스트가 아니면
+ * {@link #handles()}가 false를 돌려주고 스트리밍은 Spring AI가 맡는다 — 손으로 붙인
+ * 어댑터는 Spring AI로 안 되는 것이 확인된 제공처에만 쓴다(CLAUDE.md §3).
+ * 판정이 false여도 이 bean은 만들어진다. 기동 로그의 "답변 제공처:" 한 줄을 이 클래스가
+ * 계속 찍어야 해서다(제공처·모델 확인용이고 CLAUDE.md가 그 줄을 점검 항목으로 적어 뒀다).
+ *
+ * <b>2026-12-11에 양쪽을 다시 실측했다.</b> 같은 질문("1부터 12까지 숫자만 나열")으로
+ * 두 제공처의 원시 SSE를 받아 비교했다.
+ * <ul>
+ *   <li>Cloudflare {@code llama-3.3-70b}: {@code "content":1}, {@code :4}, {@code :7},
+ *       {@code :10} — 10월과 같다. <b>고쳐지지 않았다.</b></li>
+ *   <li>Gemini {@code gemini-3.5-flash-lite}: {@code "content":"1\n2\n3\n4\n5\n6\n7\n8"} —
+ *       숫자만 든 조각도 문자열이다. {@code stream_options.include_usage}도 받아 주고,
+ *       마지막 조각의 비표준 필드({@code extra_content.google.thought_signature})는
+ *       공식 SDK가 그냥 무시했다.</li>
+ * </ul>
+ * 그래서 Gemini는 Spring AI 경로로 돌린다. 실제 {@code /api/ask/stream}으로 확인했다 —
+ * sources → delta 3개 → done, 답은 정확하고 인용 번호({@code [2]})도 잘리지 않았다.
+ * 새 제공처를 붙일 때는 먼저 Spring AI 스트리밍으로 재 보고, 깨질 때만
+ * {@link #RAW_READ_HOST} 쪽에 호스트를 더한다. 근거는 dev_docs/11차_개선.md.
  */
 @Component
 @Profile("prod")
@@ -52,11 +68,19 @@ public class CloudflareChatStreamer {
     /** OpenAI 호환 스트림의 종료 표시. */
     private static final String DONE = "[DONE]";
 
+    /**
+     * 직접 읽어야 하는 제공처의 호스트. 지금은 Cloudflare 하나다.
+     * 이유는 클래스 주석에 있다 — 숫자 조각의 content를 JSON 숫자로 보낸다.
+     */
+    private static final String RAW_READ_HOST = "api.cloudflare.com";
+
     private final RestClient client;
     private final ObjectMapper objectMapper;
     private final String model;
     private final double temperature;
     private final int maxTokens;
+    /** 제공처가 RAW_READ_HOST일 때만 true. 기동 시 한 번 정해진다. */
+    private final boolean handles;
 
     public CloudflareChatStreamer(RestClient.Builder builder,
                                   ObjectMapper objectMapper,
@@ -74,11 +98,20 @@ public class CloudflareChatStreamer {
         this.model = model;
         this.temperature = temperature;
         this.maxTokens = maxTokens;
+        String host = URI.create(baseUrl).getHost();
+        this.handles = RAW_READ_HOST.equalsIgnoreCase(host);
         // host를 같이 찍는다. 제공처와 모델이 어긋난 채로 도는 것(예: Cloudflare 토큰으로
         // 다른 제공처를 부르는 것)은 기동 로그에서 바로 보이지 않으면 알아채기 어렵다.
         // 키는 찍지 않는다.
-        log.info("답변 제공처: host={}, model={}, maxTokens={}",
-                URI.create(baseUrl).getHost(), model, maxTokens);
+        log.info("답변 제공처: host={}, model={}, maxTokens={}", host, model, maxTokens);
+    }
+
+    /**
+     * 이 제공처의 스트림을 직접 읽어야 하는지. false면 스트리밍은 Spring AI가 맡는다.
+     * 판정 근거와 실측은 클래스 주석에 있다.
+     */
+    public boolean handles() {
+        return handles;
     }
 
     /**

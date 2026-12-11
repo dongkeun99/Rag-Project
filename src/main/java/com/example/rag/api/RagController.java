@@ -74,7 +74,11 @@ public class RagController {
     private final int topK;
     private final double similarityThreshold;
     private final String systemPrompt;
-    /** 배포 프로필에만 있다. 없으면 스트리밍도 Spring AI가 맡는다(로컬 Ollama). */
+    /**
+     * 스트림을 직접 읽어야 하는 제공처일 때만 채워진다(배포 프로필 + Cloudflare).
+     * 비어 있으면 스트리밍도 Spring AI가 맡는다 — 로컬 Ollama와 지금 배포 제공처인
+     * Gemini가 여기에 해당한다.
+     */
     private final Optional<CloudflareChatStreamer> cloudflareStreamer;
 
     public RagController(ChatClient.Builder chatClientBuilder,
@@ -87,7 +91,8 @@ public class RagController {
         this.chatClient = chatClientBuilder.build();
         this.vectorStore = vectorStore;
         this.ingestService = ingestService;
-        this.cloudflareStreamer = cloudflareStreamer;
+        // 직접 읽어야 하는 제공처가 아니면 스트리머를 버린다. 판정은 그 클래스가 한다.
+        this.cloudflareStreamer = cloudflareStreamer.filter(CloudflareChatStreamer::handles);
         this.topK = topK;
         this.similarityThreshold = similarityThreshold;
         // 인용 규칙은 중간에 끼운다. 대체 응답("문서에서 찾을 수 없습니다")이 맨 뒤여야 한다.
@@ -95,15 +100,18 @@ public class RagController {
                 ? PROMPT_HEAD + "\n" + CITATION_RULE + "\n" + PROMPT_TAIL
                 : PROMPT_HEAD + "\n" + PROMPT_TAIL;
         log.info("답변 프롬프트: 인용 규칙 {}", citeSources ? "사용" : "미사용");
+        // 어느 경로로 흘리는지 기동 때 한 줄로 남긴다. 제공처를 갈아끼운 뒤 확인할 곳이다.
+        log.info("스트리밍 경로: {}", this.cloudflareStreamer.isPresent() ? "직접 읽기" : "Spring AI");
     }
 
     /**
-     * 답변 조각의 출처. 배포에서는 Cloudflare를 직접 읽고, 로컬에서는 Spring AI가 맡는다.
+     * 답변 조각의 출처. 제공처가 Cloudflare면 직접 읽고, 그 밖에는 Spring AI가 맡는다.
      *
-     * 배포만 갈라놓은 이유는 project_status.md §11이다 — Cloudflare 스트리밍이 숫자 한
-     * 조각을 JSON 숫자로 보내는데 공식 OpenAI SDK가 그것을 거부해 답변이 중간에서 잘린다.
-     * 자세한 근거는 CloudflareChatStreamer의 주석에 있다. 비스트리밍(/ask)은 양쪽 다
-     * Spring AI를 쓴다 — 전문을 한 번에 받아 이 문제가 없다.
+     * Cloudflare만 갈라놓은 이유는 그 제공처가 숫자 한 조각을 JSON 숫자로 보내는데 공식
+     * OpenAI SDK가 거부해 답변이 중간에서 잘리기 때문이다(2026-12-11에 여전함을 재확인).
+     * 지금 배포 제공처인 Gemini는 규격을 지켜 Spring AI 경로로 돈다. 자세한 근거는
+     * CloudflareChatStreamer의 주석과 dev_docs/11차_개선.md에 있다. 비스트리밍(/ask)은
+     * 어느 제공처든 Spring AI를 쓴다 — 전문을 한 번에 받아 이 문제가 없다.
      */
     private Flux<String> answerStream(String question, List<Document> documents) {
         String userMessage = buildUserMessage(question, documents);
