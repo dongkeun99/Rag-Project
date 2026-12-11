@@ -1,0 +1,69 @@
+# Supabase와 Render를 깨워 두는 작업.
+#
+# 왜 필요한가: Supabase 무료 플랜은 7일 저활동이면 프로젝트를 일시정지한다. 공식 문서는
+# 판정 기준을 "user database activity"로 적고, "지난 한 주간 하루 몇 건의 DB 요청이면
+# 정지를 면한다"고 설명한다. 정지되면 API 서브도메인 DNS가 사라져 앱이 부팅조차 못 한다 —
+# 2026-11-28에 실제로 그렇게 죽었다(dev_docs/10차_개선.md).
+#
+# 왜 여기서 도는가: 기존 keep-alive(cron-job.org → Render)는 세 번 꺼졌다. 앱 기동이
+# 51초 이상인데 그 서비스는 30초만 기다려 실패로 찍히고, 연속 실패가 쌓이면 작업이 자동으로
+# 꺼진다. GitHub Actions는 요청이 실패해도 예정 작업이 꺼지지 않는다. 설정도 레포 안에 있어
+# 조용히 죽어도 git에서 보인다.
+#
+# 설계: DB를 앱과 무관하게 직접 건드린다. 앱이 자든 부팅에 실패하든 DB는 살아 있으므로,
+# 사람이 돌아올 때 콜드 스타트 한 번으로 저절로 복구된다. 사람이 알림을 봐야 하는 구조가
+# 아니다. Render 깨우기는 체감용이라 실패를 허용한다 — 앱이 자는 비용은 콜드 스타트 60초뿐이다.
+#
+# 한계 둘 (GitHub 공식 문서): ① public 레포의 예정 워크플로는 60일간 레포 활동이 없으면
+# 자동 비활성화된다. 커밋 한 번이면 다시 산다. ② schedule은 혼잡하면 지연·드롭될 수 있어
+# 정시가 보장되지 않는다. 그래서 하루 두 번 돌리고 정시를 피해 :10에 둔다.
+#
+# 필요한 시크릿 셋 (Settings → Secrets and variables → Actions):
+#   SUPABASE_DB_HOST      예: aws-0-ap-northeast-2.pooler.supabase.com (.env의 DB_URL 호스트)
+#   SUPABASE_DB_USER      예: postgres.<project-ref>                   (.env의 DB_USERNAME)
+#   SUPABASE_DB_PASSWORD  .env의 DB_PASSWORD
+#
+# 근거와 실측은 dev_docs/11차_개선.md.
+name: keep-alive
+
+on:
+  schedule:
+    # UTC 기준이다. 00:10 = 09:10 KST, 12:10 = 21:10 KST.
+    - cron: "10 0,12 * * *"
+  # 손으로도 돌려 볼 수 있게 둔다. 시크릿을 넣은 직후 확인할 때 쓴다.
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # 이 단계가 일시정지를 막는 실제 수단이다. 앱을 거치지 않는다.
+      - name: Supabase에 질의
+        env:
+          PGHOST: ${{ secrets.SUPABASE_DB_HOST }}
+          PGUSER: ${{ secrets.SUPABASE_DB_USER }}
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          PGDATABASE: postgres
+          PGPORT: "5432"
+          # 세션 풀러는 SSL을 요구한다. 빠뜨리면 접속이 거절된다.
+          PGSSLMODE: require
+        run: |
+          set -euo pipefail
+          if [ -z "$PGHOST" ] || [ -z "$PGUSER" ] || [ -z "$PGPASSWORD" ]; then
+            echo "::error::시크릿 SUPABASE_DB_HOST·SUPABASE_DB_USER·SUPABASE_DB_PASSWORD가 필요합니다"
+            exit 1
+          fi
+          command -v psql >/dev/null || {
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          }
+          # 적재 기록을 세는 가벼운 질의. 값을 찍어 두면 로그만 보고 상태를 알 수 있다.
+          psql -tAc "select now(), count(*) from ingested_file;"
+
+      # 체감용이다. 무료 인스턴스는 기동이 1분쯤 걸리므로 넉넉히 기다리고, 실패해도 넘어간다.
+      - name: Render 앱 깨우기
+        continue-on-error: true
+        run: |
+          curl -sS -m 300 -o /dev/null \
+            -w "앱 응답: http=%{http_code} time=%{time_total}s\n" \
+            https://rag-zxay.onrender.com/api/ingested
